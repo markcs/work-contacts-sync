@@ -21,3 +21,6 @@ app/build/
 
 # OS
 .DS_Store
+
+# Release artifacts (published via GitHub Releases)
+/dist/
