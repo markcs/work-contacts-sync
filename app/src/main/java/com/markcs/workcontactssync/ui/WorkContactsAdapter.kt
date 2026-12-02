@@ -78,6 +78,10 @@ class WorkContactsAdapter(
 
     fun selectedContacts(): List<WorkContact> = rows.filter { it.selected }.map { it.contact }
 
+    /** The work contacts currently shown, in order — used to rebuild rows
+     *  (e.g. refresh synced badges) without re-querying the enterprise filter. */
+    fun currentContacts(): List<WorkContact> = rows.map { it.contact }
+
     fun selectedCount(): Int = rows.count { it.selected }
 
     fun hasRows(): Boolean = rows.isNotEmpty()

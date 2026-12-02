@@ -214,7 +214,8 @@ class MainActivity : AppCompatActivity() {
                     WorkRow(
                         contact = wc,
                         selected = existing?.selected ?: false,
-                        alreadySynced = existing != null
+                        alreadySynced = existing != null &&
+                            writer.rawContactExists(existing.personalRawContactId)
                     )
                 }
             }
@@ -239,7 +240,8 @@ class MainActivity : AppCompatActivity() {
                     WorkRow(
                         contact = wc,
                         selected = store.getByLookupKey(wc.lookupKey)?.selected ?: false,
-                        alreadySynced = store.getByLookupKey(wc.lookupKey) != null
+                        alreadySynced = store.getByLookupKey(wc.lookupKey)
+                            ?.let { writer.rawContactExists(it.personalRawContactId) } ?: false
                     )
                 }
             }
@@ -276,7 +278,7 @@ class MainActivity : AppCompatActivity() {
             if (report.conflicts.isNotEmpty()) {
                 resolveConflictsSequentially(report.conflicts)
             }
-            status.text = "Re-sync: ${report.updated} updated, ${report.deleted} deleted, " +
+            status.text = "Re-sync: ${report.created} recreated, ${report.updated} updated, ${report.deleted} deleted, " +
                 "${report.renamed} renamed, ${report.conflicts.size} conflict(s)."
         }
     }

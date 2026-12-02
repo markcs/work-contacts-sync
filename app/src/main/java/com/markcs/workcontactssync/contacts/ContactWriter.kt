@@ -35,6 +35,37 @@ class ContactWriter(context: Context) {
         val personalContentHash: String
     )
 
+    private val appContext = context.applicationContext
+
+    /**
+     * Make sure our local account is registered with AccountManager (backed by
+     * AuthenticatorService). Without a registered account the ContactsProvider
+     * purges everything we wrote. Idempotent and cheap; call before any write.
+     */
+    fun ensureAccount() {
+        val am = android.accounts.AccountManager.get(appContext)
+        val account = android.accounts.Account(ACCOUNT_NAME, ACCOUNT_TYPE)
+        if (am.getAccountsByType(ACCOUNT_TYPE).none { it.name == ACCOUNT_NAME }) {
+            am.addAccountExplicitly(account, null, null)
+        }
+    }
+
+    /** True if the raw contact still exists in the provider, in our account, not deleted. */
+    fun rawContactExists(rawContactId: Long): Boolean {
+        resolver.query(
+            RawContacts.CONTENT_URI,
+            arrayOf(RawContacts.ACCOUNT_TYPE, RawContacts.ACCOUNT_NAME, RawContacts.DELETED),
+            "${RawContacts._ID} = ?",
+            arrayOf(rawContactId.toString()),
+            null
+        )?.use { c ->
+            if (c.moveToFirst()) {
+                return c.getString(0) == ACCOUNT_TYPE && c.getString(1) == ACCOUNT_NAME && c.getInt(2) == 0
+            }
+        }
+        return false
+    }
+
     /** The family name actually written = base + suffix. */
     private fun suffixedFamily(base: String, identifier: String) = base + identifier
 
@@ -47,6 +78,7 @@ class ContactWriter(context: Context) {
      *   under that label. Blank means no label is applied.
      */
     fun createContact(work: WorkContact, identifier: String, label: String = ""): WriteResult {
+        ensureAccount()
         val ops = ArrayList<ContentProviderOperation>()
         val rawIndex = 0
 
@@ -120,6 +152,7 @@ class ContactWriter(context: Context) {
      * data rows + reinsert, which is simplest and correct for our owned rows.
      */
     fun updateContact(rawContactId: Long, work: WorkContact, identifier: String, label: String = ""): WriteResult {
+        ensureAccount()
         val ops = ArrayList<ContentProviderOperation>()
         // remove existing data rows for this raw contact
         ops.add(

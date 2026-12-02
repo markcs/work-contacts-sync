@@ -37,5 +37,17 @@
             android:exported="false"
             android:label="Settings"
             android:parentActivityName=".ui.MainActivity" />
+        <!-- Stub authenticator so the provider treats our local account type
+             as real and does not purge its contacts. -->
+        <service
+            android:name=".contacts.AuthenticatorService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.accounts.AccountAuthenticator" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accounts.AccountAuthenticator"
+                android:resource="@xml/authenticator" />
+        </service>
     </application>
 </manifest>

@@ -56,16 +56,47 @@ class SyncEngine(
     }
 
     /**
+     * Re-create a tracked contact whose personal copy no longer exists in the
+     * provider (e.g. purged by the system), and repoint the sync-state row.
+     */
+    private fun recreate(sc: SyncedContact, work: WorkContact, identifier: String, label: String) {
+        val res = writer.createContact(work, identifier, label)
+        store.update(
+            sc.copy(
+                personalRawContactId = res.rawContactId,
+                personalContactId = res.contactId,
+                displayNameBase = work.familyName ?: "",
+                givenName = work.givenName,
+                identifierAtSync = identifier,
+                labelAtSync = label,
+                workContentHash = work.contentHash(),
+                workUpdatedTimestamp = work.workUpdatedTimestamp,
+                personalContentHash = res.personalContentHash,
+                state = SyncState.SYNCED,
+                lastSyncedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    /**
      * Add newly-selected work contacts (create) immediately. Called from the
      * selection screen when the user picks contacts to sync.
      */
     suspend fun syncSelection(selected: List<WorkContact>, searchTerm: String): SyncReport {
+        writer.ensureAccount()
         val identifier = settings.getIdentifier()
         val label = settings.getLabel()
         var created = 0
         var updated = 0
         for (work in selected) {
             val existing = store.getByLookupKey(work.lookupKey)
+            if (existing != null && !writer.rawContactExists(existing.personalRawContactId)) {
+                // Tracked, but the personal copy has vanished: recreate it.
+                store.setSelected(work.lookupKey, true)
+                recreate(existing.copy(selected = true), work, identifier, label)
+                created++
+                continue
+            }
             if (existing == null) {
                 val res = writer.createContact(work, identifier, label)
                 store.upsert(
@@ -159,17 +190,20 @@ class SyncEngine(
      * suffix-rename pass, then create/update/delete/conflict decisions.
      */
     suspend fun resync(): SyncReport {
+        writer.ensureAccount()
         val identifier = settings.getIdentifier()
         val label = settings.getLabel()
         val tracked = store.getAll()
 
         var renamed = 0
         var updated = 0
+        var created = 0
         var deleted = 0
         val conflicts = ArrayList<Conflict>()
 
         // Req 5 (first): suffix-change rename pass.
         for (sc in tracked) {
+            if (!writer.rawContactExists(sc.personalRawContactId)) continue // healed below
             if (sc.identifierAtSync != identifier) {
                 writer.renameSurname(
                     sc.personalRawContactId, sc.displayNameBase, sc.givenName, identifier
@@ -193,6 +227,7 @@ class SyncEngine(
         // directly (like the suffix rename) to any contact whose applied label
         // differs from the current setting.
         for (sc in store.getAll()) {
+            if (!writer.rawContactExists(sc.personalRawContactId)) continue // healed below
             if (sc.labelAtSync != label) {
                 writer.applyLabel(sc.personalRawContactId, label)
                 store.update(
@@ -233,6 +268,14 @@ class SyncEngine(
                 val didDelete = writer.deleteIfOwned(sc.personalRawContactId, identifier)
                 store.delete(sc.id)
                 if (didDelete) deleted++
+                continue
+            }
+
+            // Self-heal: personal copy is gone (e.g. purged by the system) but
+            // the work contact still exists and is selected -> recreate it.
+            if (!writer.rawContactExists(sc.personalRawContactId)) {
+                recreate(sc, work, identifier, label)
+                created++
                 continue
             }
 
@@ -284,6 +327,7 @@ class SyncEngine(
         }
 
         return SyncReport(
+            created = created,
             updated = updated,
             deleted = deleted,
             renamed = renamed,

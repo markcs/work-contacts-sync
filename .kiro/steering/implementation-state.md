@@ -144,3 +144,97 @@ compile into the app). It confirmed the platform facts above.
 - Optional: confirm-on-large-bulk-sync, progress indicator for big syncs,
   "select unsynced only". Room/Compose migration only if requested.
 - Everything is build-verified only; needs a device run to confirm end-to-end.
+
+## PLANNED (NOT yet implemented): configurable sync target + label-based guard
+Status: design only, no code written. Decided across a planning session.
+
+### Goal
+Allow synced contacts to be written into a user-selected Google account (so they
+sync to Google Contacts / other devices / web) INSTEAD OF only the dedicated
+device-local account. Keep the local account as the SAFE DEFAULT (opt-in Gmail).
+Separately, replace the surname SUFFIX deletion-guard with a reserved
+LABEL/GROUP-membership guard so synced names stay clean (no `-wc`).
+
+### Why the safety model must change for a Google target
+Today `isOwnedByUs` (RawContacts.ACCOUNT_TYPE/NAME == our local account) is the
+PRIMARY delete guard — a genuine personal contact lives in a different account
+so it can never match. Writing into `com.google / user@gmail.com` puts synced
+contacts in the SAME account as real personal contacts, so the account check
+stops discriminating. A new discriminator is needed; see label-guard below.
+
+### Decision: reserved-group (label) guard replaces the suffix guard
+- Every synced contact is made a member of a FIXED, app-RESERVED group
+  (hard-coded title, created in the TARGET account), DISTINCT from the existing
+  optional user-facing cosmetic "label" setting.
+- Delete guard becomes: (member of our reserved group, matched by stored group
+  ROW ID — not title) AND (a sync-state DB row points at that rawContactId).
+  For the local-account target, ALSO keep `isOwnedByUs` (AND the checks) as
+  belt-and-suspenders.
+- Match on the reserved group's stored `_ID`, NOT its title, so a user renaming
+  the label on the web doesn't break matching or let a same-named group collide.
+- The user's existing optional cosmetic label stays as-is and is NOT used as the
+  guard (user could blank/rename it and silently disable safety). The suffix
+  becomes purely optional/cosmetic (already supports empty) and is no longer
+  safety-critical.
+
+### CAVEATS to accept (highlighted)
+- Group = a user-visible, SYNCED label in Google Contacts. If the user removes a
+  synced contact from the reserved label, or adds a real contact INTO it, the
+  guard mis-fires. Slightly more tamperable than a surname suffix. Mitigation:
+  dedicated reserved title + match by id + always re-assert membership on
+  create/update; warn users not to hand-edit it.
+- Work data LEAVES THE DEVICE and fans out to all devices on that Google account
+  (current design deliberately avoids this). Confirm this is acceptable per any
+  corporate policy before enabling.
+- Google sync adapter may reformat phone numbers, re-aggregate, add data rows,
+  and change timestamps asynchronously -> can surface as spurious "personal
+  edits"/conflicts in the 3-way merge (personalHashFromProvider reads back what
+  Google mutated, not what we wrote). Mitigation TBD: tolerate/normalize, or
+  re-baseline personal hash after a settling delay.
+
+### Change scope (files)
+- `settings/SettingsStore.kt`: add persisted `targetAccountType` +
+  `targetAccountName` (empty => local account default); flows/getters/setters
+  mirroring label handling. Suffix requirement relaxed (cosmetic). Optionally
+  cache the resolved reserved-group row id.
+- `contacts/ContactWriter.kt`: account no longer compile-time constants — accept
+  target (type+name) via ctor/param. `createContact`/`updateContact`/
+  `groupIdForLabel` write to the chosen account. Add RESERVED_GROUP_TITLE const;
+  always add created/updated contacts to it. Rewrite `deleteIfOwned` to use
+  `isInReservedGroup(rawId, reservedGroupId)` (AND `isOwnedByUs` only for local
+  target). Suffixing becomes optional/cosmetic.
+- `sync/SyncEngine.kt`: thread the selected account through create/update/delete;
+  delete paths (deleteAllSynced/deleteSelected/resync 5a) use the new guard;
+  keep channel-unavailable protection. Consider one-time "re-home" migration
+  (delete-local + recreate-in-Google) — existing local contacts do NOT move
+  automatically.
+- `ui/SettingsActivity.kt`: account chooser listing EVERY configured Google
+  account plus a "Local (device only)" default. When more than one Google
+  account exists, the user MUST be able to pick which one is the sync target;
+  the chosen account's NAME is persisted (targetAccountType="com.google",
+  targetAccountName=<picked address>). 0 Google accounts => only "Local" shown.
+  1 => still shown as a selectable option (not auto-forced). Prefer the system
+  account-picker intent (AccountManager.newChooseAccountIntent, filtered to
+  "com.google") over a raw getAccountsByType spinner, since getAccountsByType
+  can return empty on Android 8+ without the right authorizer. Persisted
+  selection is re-validated on open (if the account was removed from the device,
+  fall back to Local and warn). Clear warning when a Google account is picked
+  (data leaves device; identified by reserved label, not suffix). Explain not to
+  hand-edit the label.
+- `AndroidManifest.xml`: add GET_ACCOUNTS (request at runtime; consent on some
+  versions). Keep WRITE_CONTACTS.
+- Docs: README.md / DESIGN.md / this file — configurable target + revised
+  (label-based) safety model.
+
+### OPEN QUESTIONS to resolve before implementing
+- Account enumeration/permission: GET_ACCOUNTS runtime consent handling.
+  Multi-account selection is DECIDED (user picks when >1 Google account; see
+  SettingsActivity scope above). Residual: 0-account case shows Local only;
+  verify newChooseAccountIntent behaviour on a device.
+- Migration of EXISTING local-account synced contacts when the target changes
+  (leave, or offer re-home). Changing target mid-life needs a defined policy.
+- Google server-side mutation handling for the 3-way merge (see caveat above).
+- Whether to keep writing the photo (Google may re-encode) and whether group
+  GROUP_VISIBLE/SHOULD_SYNC flags need setting for a Google-account group.
+- Reserved group lifecycle: create lazily on first sync; never auto-delete even
+  when empty (deleting it would weaken the guard / require recreation).
